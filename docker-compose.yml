@@ -1,0 +1,80 @@
+services:
+  mysql:
+    image: mysql:8   # 8.4 系;dev 数据卷就是 8.4 的数据文件,钉 8.0 会拒绝降级启动
+    container_name: helpmesh-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: helpmesh
+    ports:
+      - "3306:3306"
+    volumes:
+      - helpmesh-mysql-data:/var/lib/mysql
+      - ./sql:/docker-entrypoint-initdb.d:ro   # 首启按文件名顺序执行 ./sql 下的建表与种子脚本
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Milvus Standalone(唯 Standalone 支持原生 BM25 全文检索)+ etcd + minio
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.16
+    container_name: helpmesh-milvus-etcd
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    volumes:
+      - helpmesh-milvus-etcd:/etcd
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  minio:
+    # 官方 minio/minio 已从 Docker Hub / quay.io 下架(匿名 pull 返回 401/404),
+    # 改用 elestio 重新打包的同一 MinIO 二进制(RELEASE.2025-09-07T16-13-09Z)。
+    image: elestio/minio:latest
+    container_name: helpmesh-milvus-minio
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - helpmesh-milvus-minio:/minio_data
+    command: minio server /minio_data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  milvus-standalone:
+    image: milvusdb/milvus:v2.6.22
+    container_name: helpmesh-milvus
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    volumes:
+      - helpmesh-milvus-data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      start_period: 90s
+      timeout: 20s
+      retries: 5
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+    depends_on:
+      - etcd
+      - minio
+
+volumes:
+  helpmesh-mysql-data:
+  helpmesh-milvus-etcd:
+  helpmesh-milvus-minio:
+  helpmesh-milvus-data:
